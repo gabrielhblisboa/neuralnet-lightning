@@ -1,0 +1,21 @@
+# FastCalo comparison: MLP (5 hidden units) on the 100 rings and 6 shower shapes.
+# Same dataset, splits, seed and training budget as the other configs in this folder.
+# Regions: --et-bin 2 --eta-bin 0 (barrel) and --et-bin 2 --eta-bin 2 (crack).
+name: fastcalo_mlp
+model: FastCaloMLP
+
+dataset: ../datasets/mc_mu200.yaml
+
+training:
+  max_epochs: 300
+  batch_size: 1024
+  learning_rate: 0.001
+  patience: 25
+  n_splits: 5
+  n_inits: 5
+  seed: 512
+
+evaluation:
+  # Cut of each fold set to the reference P_D (integrated over the phase space).
+  operating_points: {tight: 0.9958, medium: 0.9976, loose: 0.9980, very_loose: 0.9984}
+  out_of_sample: true

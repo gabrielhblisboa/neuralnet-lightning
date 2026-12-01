@@ -1,0 +1,16 @@
+# Run 4 MC, <mu> = 190-210: Z->ee signal (target = 1) and JZ0-JZ9 dijet background (target = 0,
+# slice in bkg_provenance). The 100 FastCalo rings are one list column; shower shapes are
+# trig_L2_calo_*.
+#
+# Training selection: signal is a truth electron from Z passing LHMedium; background is JZ0-JZ3,
+# without truth-electron match and failing LHVLoose (502,241 signal and 6,062,827 background
+# events with Et >= 15 GeV).
+data_path: /home/gabrielhblisboa/Workspace/cern/qt/datasets/mu200
+rings_col: trig_L2_calo_rings
+et_col: trig_L2_calo_et        # MeV
+eta_col: trig_L2_calo_eta
+label_col: target
+background_col: bkg_provenance
+background_values: [JZ0, JZ1, JZ2, JZ3]
+signal_cuts: [mc_isTruthElectronFromZ, el_lhmedium]
+background_vetoes: [mc_isTruthElectronAny, el_lhvloose]
