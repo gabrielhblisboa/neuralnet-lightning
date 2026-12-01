@@ -31,6 +31,14 @@ source neuralnet-env/bin/activate
 make test                            # ~1-2 min on CPU, on synthetic data
 ```
 
+The package needs Python 3.13 or newer. If the system `python3` is older, create the
+environment with [uv](https://docs.astral.sh/uv/) instead of `make venv`:
+
+```bash
+uv venv neuralnet-env --python 3.13 --seed
+neuralnet-env/bin/python -m pip install -r requirements.txt
+```
+
 Versions are pinned in `pyproject.toml`. `requirements.txt` only adds the package index for
 `torch==2.13.0+cu126`: the GPU nodes run driver 550 (CUDA 12.4), and the default PyPI `torch`
 needs driver 580+.
@@ -73,6 +81,18 @@ the whole grid, see [Running](#-running).
 | `MLP` | One hidden layer (`hidden`, default 5) over the inner half of each layer's rings (50), norm1-normalised (each event divided by the sum of its rings) | mc21, mc25 |
 | `CNN2D` | Convolutional network over the calorimeter cell images (one layer = one channel) | mc25 |
 | `Fused` | Rings and cell images in two branches, joined by a fusion head | mc25 |
+| `CNN1D` | 1D convolutions along the same 50 rings as `MLP` | mc21, mc25 |
+| `FastCaloMLPRings` | Rings-only baseline: the same MLP on the 100 rings alone | mc_mu200 |
+| `FastCaloMLP` | Ringer baseline: one hidden layer over the 100 rings + 6 FastCalo shower shapes | mc_mu200 |
+| `FastCaloCNN1D` | 1D convolutions along the 100 rings; the shower shapes join at the dense head | mc_mu200 |
+| `FastCaloKAN` | Kolmogorov-Arnold network (vectorised B-splines, after efficient-kan) | mc_mu200 |
+| `FastCaloFTT` | FT-Transformer: one token per ring and shower shape, self-attention across them | mc_mu200 |
+
+The four `FastCalo*` models share one input (`preprocess/fastcalo.py`): the 100 FastCalo rings,
+norm1-normalised, followed by six shower shapes built from the `trig_L2_calo_*` columns
+(R_eta, E_ratio, R_had1, f_side, w_eta2, w_stot), z-scored with statistics fitted on the region.
+Sentinel values (-999, -9999) and undefined ratios are set to the mean. Inside the network,
+`FastCaloKAN` puts a BatchNorm in front of the KAN, so that every input falls on the spline grid.
 
 `CNN2D` and `Fused` need the cell images (`cl_cells_*`), which only mc25 has. On a dataset
 without them, `train` stops while loading with
@@ -107,6 +127,7 @@ training:                     # all optional; the values below are the defaults
 
 evaluation:
   operating_points: {tight: 0.90, medium: 0.95, loose: 0.99}   # name -> target P_D
+  out_of_sample: false        # true: each fold's figures of merit over its validation rows only
 ```
 
 A dataset (`configs/datasets/mc21.yaml`):
@@ -119,6 +140,10 @@ et_col: "TrigEMClusterContainer.et"          # in MeV
 eta_col: "TrigEMClusterContainer.eta"
 label_col: target             # if omitted, the label comes from the file name (Zee = 1, JF17 = 0)
 max_files: 10                 # optional: only the first N files of each folder
+background_col: bkg_provenance                 # optional, with background_values: keeps every signal
+background_values: [JZ0, JZ1, JZ2, JZ3]        # row, and the background rows whose column is listed
+signal_cuts: [mc_isTruthElectronFromZ, el_lhmedium]   # optional: boolean columns signal must pass
+background_vetoes: [mc_isTruthElectronAny, el_lhvloose]  # optional: boolean columns background must fail
 ```
 
 An experiment's `dataset:` accepts three forms:
@@ -147,6 +172,7 @@ Shipped configs:
 | `configs/mlp_mc21.yaml` | `mlp_mc21` | `MLP` | mc21 | 5 × 5 |
 | `configs/cnn2d.yaml` | `cnn2d_mc25` | `CNN2D` | mc25, 100 files per folder | 5 × 1 |
 | `configs/fused.yaml` | `fused_mc25` | `Fused` | mc25, 100 files per folder | 5 × 1 |
+| `configs/fastcalo/{mlp_rings,mlp,cnn1d,kan,ftt}.yaml` | `fastcalo_<model>` | `FastCalo*` | mc_mu200 with the training selection | 5 × 5 |
 
 ---
 
@@ -203,6 +229,37 @@ Environment variables: `PARTITION` (default `gpu`), `GRES`, `PYTHON` (default
 
 > **MLPs run best on CPU.** Read [scripts/README.md](scripts/README.md) before submitting them:
 > without `SBATCH_MEM_PER_NODE` and `OMP_NUM_THREADS=1`, each task takes a whole node.
+
+---
+
+### Comparing models (FastCalo, Run 4 MC)
+
+The `configs/fastcalo/` experiments compare four architectures, plus a rings-only baseline, in
+two regions with 30 < Et < 40 GeV: the barrel (|eta| < 0.8, `--eta-bin 0`) and the crack
+(1.37 < |eta| < 1.54, `--eta-bin 2`). They share the dataset and its training selection (signal:
+truth electron from Z passing LHMedium; background: JZ0-JZ3, no truth electron, failing
+LHVLoose), 5 folds x 5 initialisations with seed 512, at most 300 epochs, and are evaluated out of
+sample. Each fold's cut matches the reference P_D of four operating points (tight 99.58%, medium
+99.76%, loose 99.80%, very loose 99.84%, the integrated reference P_D).
+
+```bash
+for model in mlp_rings mlp cnn1d kan ftt; do
+  for eta in 0 2; do
+    python -m neuralnet_lightning train    --config configs/fastcalo/$model.yaml --et-bin 2 --eta-bin $eta
+    python -m neuralnet_lightning evaluate --config configs/fastcalo/$model.yaml --et-bin 2 --eta-bin $eta
+  done
+done
+python -m neuralnet_lightning compare --names fastcalo_mlp_rings,fastcalo_mlp,fastcalo_cnn1d,fastcalo_kan,fastcalo_ftt
+# or, all of it (resumes where it stopped): ./scripts/run_fastcalo_local.sh mlp_rings mlp kan cnn1d
+```
+
+`compare` writes `results/comparison/comparison_<operating point>.{csv,tex,html}`: one row per
+(region, model) with SP, P_D, FA and the ROC AUC at the operating point (`--operating-point`,
+default `medium`), plus the number of parameters, the batched inference time per event and the
+single-event latency. Each value is the mean ± std over the folds. Figures come from the best
+model of each run instead (`plots/best_model/`, and `roc_best_models_<region>.pdf` from
+`compare`): the (fold, init) with the best validation SP, the early-stopping criterion. `evaluate` times the
+inference on the CPU it runs on, and stores the timings in `scores/fold_N_cost.json`.
 
 ---
 
@@ -363,9 +420,17 @@ results/<name>/<region>/          region = et<i>_eta<j>, or "all" without binnin
 ├── checkpoints/   fold_N_init_M.ckpt and its .json sidecar with the training details
 ├── history/       per-epoch loss, per fold and initialisation
 ├── logs/          Lightning logs
-├── scores/        fold_N.parquet: the network score of every event in the region (+ et, eta, in_sample)
-├── metrics/       folds_long.csv: P_D, SP and F_A per fold and operating point
-└── plots/         ROC, PR, confusion matrix, loss curves, per-fold ROC
+├── scores/        fold_N.parquet: the network score of every event in the region (+ et, eta, row_id,
+│                  in_sample); fold_N_cost.json: parameters, inference time and latency
+├── metrics/       folds_long.csv: P_D, SP and F_A per fold and operating point, the fold's validation SP
+├── plots/         ROC, PR, confusion matrix, loss curves, per-fold ROC, output distribution
+│   │              (signal blue, background orange) per fold and, out of sample, all folds pooled
+│   └── best_model/   the same figures for the best model only: the ones for presentations
+├── best_model.ckpt   the (fold, init) with the best validation SP, the early-stopping criterion
+└── best_model.json   where it came from, and the validation SP of every candidate
+
+results/comparison/               `compare`: comparison_<point>.csv / .tex / .html, and
+                                  roc_best_models_<region>.pdf (the best models' ROCs overlaid)
 
 results/<name>/pd_table/          (results/comparison/pd_table/ when comparing experiments)
 ├── pd_table_<point>.tex / .html       the table of each operating point
@@ -373,6 +438,18 @@ results/<name>/pd_table/          (results/comparison/pd_table/ when comparing e
 └── pd_table_long.csv                  the numbers behind the tables
 
 results/<name>/slurm_logs/        SLURM task logs
+```
+
+`evaluate` picks, for each fold, the initialisation with the best validation SP, and then the
+best of those over the folds: `best_model.ckpt`. To score new data with it:
+
+```python
+from neuralnet_lightning.evaluation import load_best_model
+from neuralnet_lightning.models.registry import get_model
+from neuralnet_lightning.paths import RunPaths
+
+model, preprocessor, record = load_best_model(get_model("FastCaloKAN"), RunPaths("results/fastcalo_kan/et2_eta0"))
+scores = model.predict_scores(torch.as_tensor(preprocessor.transform(df)))   # df from load_dataframe
 ```
 
 ---
@@ -401,11 +478,12 @@ neuralnet_lightning/
 ├── paths.py         RunPaths: where each artefact of an (experiment, region) lives
 ├── pipeline.py      train / evaluate for one region: loader → preprocessor → training / evaluation
 ├── training.py      K-Fold, TensorBatchLoader, whole dataset on the GPU when it fits
-├── evaluation.py    best initialisation per fold, inference, scores/*.parquet
+├── evaluation.py    best initialisation per fold, inference, scores/*.parquet, inference cost
 ├── data/            schema (canonical column names), labels from file names, loader
-├── preprocess/      canonical DataFrame → model input (mlp, cnn2d, fused)
-├── models/          registry + one file per architecture (mlp, cnn2d, fused)
-└── binary/          electron × jet task: base model, SP index, operating points, plots, table
+├── preprocess/      canonical DataFrame → model input (mlp, cnn2d, fused, fastcalo)
+├── layers/          building blocks: KAN layers, FT-Transformer
+├── models/          registry + one file per architecture (mlp, cnn1d, cnn2d, fused, fastcalo)
+└── binary/          electron × jet task: base model, SP index, operating points, plots, tables
 ```
 
 The core (data, config, registry, training, evaluation, CLI) does not assume a binary task. It
