@@ -5,11 +5,13 @@ Command line entrypoint.
                                            [--fold N [--init M]]
     python -m neuralnet_lightning evaluate --config configs/mlp.yaml [--et-bin i --eta-bin j]
     python -m neuralnet_lightning report   --config configs/mlp.yaml   (or --names a,b)
+    python -m neuralnet_lightning compare  --names a,b,c [--operating-point medium]
     python -m neuralnet_lightning grid
 
 train     trains every (fold, init) model, or a single one with --fold/--init.
 evaluate  scores each fold's best initialisation and writes metrics and plots for one region.
 report    builds the cross-validation table from every evaluated region.
+compare   compares experiments region by region: figures of merit, AUC and computational cost.
 grid      prints one 'et eta' line per region.
 """
 
@@ -58,6 +60,13 @@ def build_parser() -> argparse.ArgumentParser:
     report.add_argument("--no-integrated", action="store_false", dest="integrated", help="Skip the integrated table.")
     report.add_argument("--decimals", type=int, default=2, help="Decimal places in the table cells.")
     report.add_argument("--list", action="store_true", dest="list_only", help="List trained/evaluated regions and exit.")
+
+    compare = subparsers.add_parser("compare", help="Compare experiments: figures of merit and cost, mean ± std over folds.")
+    compare.add_argument("--names", required=True, help="Comma-separated experiments to compare, in row order.")
+    compare.add_argument("--operating-point", default="medium", help="Operating point of the PD/FA/SP columns.")
+    compare.add_argument("--results-root", default="results", help="Results tree to scan.")
+    compare.add_argument("--output-dir", default=None, help="Where to write the table (default: <results-root>/comparison).")
+    compare.add_argument("--decimals", type=int, default=2, help="Decimal places of the figures of merit.")
 
     subparsers.add_parser("grid", help="Print one 'et eta' line per region of the kinematic grid.")
     return parser
@@ -110,6 +119,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         for region in REGIONS:
             print(f"{region.et_bin} {region.eta_bin}")
         return 0
+
+    if args.command == "compare":
+        from neuralnet_lightning.binary.comparison import build_comparison
+        names = [name.strip() for name in args.names.split(",") if name.strip()]
+        written = build_comparison(args.results_root, names, args.operating_point, args.output_dir, args.decimals)
+        return 0 if written else 1
 
     try:
         if args.command == "report":
