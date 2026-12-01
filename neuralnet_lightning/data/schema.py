@@ -40,6 +40,15 @@ class DatasetSchema:
     column holding all rings. `label_col` names the 0/1 target column; when unset, the label
     comes from the file name (see neuralnet_lightning.data.labels). `max_files` caps the files
     read per folder.
+
+    `background_col` and `background_values` restrict the background: a background row (label 0)
+    is kept only when `background_col` is one of `background_values` (e.g. the JZ slices of a
+    dijet sample), while every signal row is kept whatever that column holds.
+
+    `signal_cuts` and `background_vetoes` are the training selection: boolean columns a signal
+    row must pass (all true, e.g. truth electron from Z and offline LHMedium) and a background
+    row must fail (all false, e.g. truth-electron match and offline LHVLoose). Rows outside the
+    selection are dropped before anything else sees them.
     """
 
     data_path: str
@@ -48,10 +57,18 @@ class DatasetSchema:
     eta_col: str
     label_col: Optional[str] = None
     max_files: Optional[int] = None
+    background_col: Optional[str] = None
+    background_values: Optional[List[str]] = None
+    signal_cuts: Optional[List[str]] = None
+    background_vetoes: Optional[List[str]] = None
 
     def __post_init__(self) -> None:
         if self.max_files is not None and self.max_files < 1:
             raise ValueError(f"❌ dataset.max_files must be >= 1 (got {self.max_files}).")
+        if (self.background_col is None) != (self.background_values is None):
+            raise ValueError("❌ dataset.background_col and dataset.background_values must be given together.")
+        if self.background_values is not None and not self.background_values:
+            raise ValueError("❌ dataset.background_values must name at least one value.")
 
     def files(self) -> List[str]:
         """
@@ -154,6 +171,29 @@ class DatasetSchema:
     def scan(self, files: Sequence[str]) -> pl.LazyFrame:
         """Lazy parquet scan over `files`, with a file-path column."""
         return pl.scan_parquet(list(files), include_file_paths=labels.FILE_PATH, low_memory=True)
+
+    def selection_columns(self) -> List[str]:
+        """Source columns the row selection reads."""
+        columns = [self.background_col] if self.background_col else []
+        return [*columns, *(self.signal_cuts or []), *(self.background_vetoes or [])]
+
+    def selection_filter(self) -> Optional[pl.Expr]:
+        """
+        The row selection: signal rows passing every `signal_cuts` column, background rows in
+        `background_values` failing every `background_vetoes` column. None when nothing is set.
+        """
+        if not self.selection_columns():
+            return None
+        is_signal = self.label_expr() == 1
+        signal = is_signal
+        for column in self.signal_cuts or []:
+            signal = signal & pl.col(column).cast(pl.Boolean).fill_null(False)
+        background = ~is_signal
+        if self.background_col:
+            background = background & pl.col(self.background_col).is_in(list(self.background_values))
+        for column in self.background_vetoes or []:
+            background = background & ~pl.col(column).cast(pl.Boolean).fill_null(True)
+        return signal | background
 
     def project(self, frame: pl.LazyFrame, columns: Sequence[str]) -> pl.LazyFrame:
         """Selects the requested canonical columns from a scanned frame."""

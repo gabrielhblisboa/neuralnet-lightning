@@ -51,6 +51,19 @@ def load_dataframe(
     keep: List[str] = list(dict.fromkeys(
         [*columns, *(name for name in (ET, ETA, ROW_ID) if name in available), LABEL]
     ))
+    selection = schema.selection_filter()
+    if selection is not None:
+        source_names = set(frame.collect_schema().names())
+        if missing_cuts := [name for name in schema.selection_columns() if name not in source_names]:
+            raise KeyError(f"❌ Selection column(s) {missing_cuts} are not in the dataset.")
+        if schema.background_col:
+            logger.info(f"🧹 Background restricted to {schema.background_col} in {schema.background_values}.")
+        if schema.signal_cuts:
+            logger.info(f"🧹 Signal must pass: {schema.signal_cuts}.")
+        if schema.background_vetoes:
+            logger.info(f"🧹 Background must fail: {schema.background_vetoes}.")
+        frame = frame.filter(selection)
+
     logger.info(f"🔎 Projecting scan down to {len(keep)} canonical column(s).")
     frame = schema.project(frame, keep)
 
