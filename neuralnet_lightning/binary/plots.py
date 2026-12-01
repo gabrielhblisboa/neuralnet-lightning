@@ -2,7 +2,7 @@
 
 import logging
 import os
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 import matplotlib
 
@@ -41,6 +41,43 @@ def plot_roc_curve(
     _save(path, "ROC curve")
 
 
+#: Class colours of the output distribution.
+SIGNAL_COLOR, BACKGROUND_COLOR = "tab:blue", "tab:orange"
+
+
+def plot_output_distribution(
+    y_true: np.ndarray,
+    y_score: np.ndarray,
+    path: str,
+    title: str = "Network output",
+    thresholds: Optional[Dict[str, float]] = None,
+    bins: int = 100
+) -> None:
+    """
+    Normalised histograms of the network output for signal (blue) and background (orange), on a
+    log scale, with the operating-point thresholds as vertical lines when given.
+    """
+    y_true = np.asarray(y_true).ravel()
+    y_score = np.asarray(y_score).ravel()
+    edges = np.linspace(0.0, 1.0, bins + 1)
+
+    _, ax = plt.subplots(figsize=(8, 6))
+    for label, name, color in ((0, "Background", BACKGROUND_COLOR), (1, "Signal", SIGNAL_COLOR)):
+        scores = y_score[y_true == label]
+        if len(scores):
+            ax.hist(scores, bins=edges, density=True, histtype="stepfilled", alpha=0.35, color=color)
+            ax.hist(scores, bins=edges, density=True, histtype="step", lw=1.5, color=color,
+                    label=f"{name} ({len(scores)} events)")
+    for i, (name, threshold) in enumerate((thresholds or {}).items()):
+        ax.axvline(threshold, color="dimgray", lw=1.0, linestyle=("--", ":", "-.")[i % 3],
+                   label=f"{name} (threshold = {threshold:.4f})")
+    ax.set_yscale("log")
+    ax.set(xlim=(0.0, 1.0), xlabel="Network output", ylabel="Normalised entries", title=title)
+    ax.legend(loc="upper center", fontsize=8)
+    ax.grid(True, alpha=0.3)
+    _save(path, "output distribution")
+
+
 def plot_pr_curve(y_true: np.ndarray, y_score: np.ndarray, path: str) -> None:
     """Precision-Recall curve with its Average Precision and the no-skill baseline."""
     _, ax = plt.subplots(figsize=(8, 6))
@@ -75,14 +112,18 @@ def plot_loss(train_loss: List[float], val_loss: List[float], path: str) -> None
     _save(path, "loss curve")
 
 
-def plot_roc_folds(y_true: np.ndarray, fold_scores: Dict[int, np.ndarray], path: str, title: str) -> None:
-    """Every fold's ROC curve with their mean and ±1σ band, plus an inset zoomed on low FA / high PD."""
+def plot_roc_folds(y_true: Union[np.ndarray, Dict[int, np.ndarray]], fold_scores: Dict[int, np.ndarray],
+                   path: str, title: str) -> None:
+    """
+    Every fold's ROC curve with their mean and ±1σ band, plus an inset zoomed on low FA / high PD.
+    `y_true` is shared by every fold, or one array per fold.
+    """
     grid = np.linspace(0.0, 1.0, 1001)
     curves, interpolated, aucs = [], [], []
 
     plt.figure(figsize=(8, 6))
     for fold in sorted(fold_scores):
-        fpr, tpr, _ = roc_curve(y_true, fold_scores[fold])
+        fpr, tpr, _ = roc_curve(y_true[fold] if isinstance(y_true, dict) else y_true, fold_scores[fold])
         curves.append((fpr, tpr))
         aucs.append(auc(fpr, tpr))
         interpolated.append(np.interp(grid, fpr, tpr))
@@ -112,3 +153,22 @@ def plot_roc_folds(y_true: np.ndarray, fold_scores: Dict[int, np.ndarray], path:
     inset.tick_params(labelsize=7)
     inset.set_title("zoom", fontsize=8)
     _save(path, "per-fold ROC overlay")
+
+
+def plot_roc_models(curves: Dict[str, "tuple[np.ndarray, np.ndarray]"], path: str, title: str) -> None:
+    """ROC curves of several models (name -> (y_true, y_score)), with an inset on low FA / high PD."""
+    _, ax = plt.subplots(figsize=(8, 6))
+    inset = ax.inset_axes([0.44, 0.33, 0.52, 0.44])
+    for name, (y_true, y_score) in curves.items():
+        fpr, tpr, _ = roc_curve(y_true, y_score)
+        line, = ax.plot(fpr, tpr, lw=1.6, label=f"{name} (AUC = {auc(fpr, tpr):.4f})")
+        inset.plot(fpr, tpr, lw=1.4, color=line.get_color())
+    ax.plot([0, 1], [0, 1], color="navy", lw=1.0, linestyle="--")
+    ax.set(xlim=(0.0, 1.0), ylim=(0.0, 1.05), xlabel="False Alarm Rate (FA)",
+           ylabel="Probability of Detection (PD)", title=title)
+    ax.legend(loc="lower right", fontsize=8)
+    ax.grid(True, alpha=0.3)
+    inset.set_xlim(0.0, 0.05)
+    inset.set_ylim(0.85, 1.005)
+    inset.grid(True, alpha=0.3)
+    _save(path, "model ROC comparison")

@@ -53,11 +53,16 @@ class TrainingConfig:
 
 @dataclass(frozen=True)
 class EvaluationConfig:
-    """Operating points: name -> target detection probability (PD) the threshold is set to."""
+    """
+    Operating points: name -> target detection probability (PD) the threshold is set to.
+    `out_of_sample` computes each fold's figures of merit over its validation rows only, instead
+    of over the whole region.
+    """
 
     operating_points: Dict[str, float] = field(
         default_factory=lambda: {"tight": 0.90, "medium": 0.95, "loose": 0.99}
     )
+    out_of_sample: bool = False
 
     def __post_init__(self) -> None:
         if not self.operating_points:
@@ -172,6 +177,9 @@ def _matches(value: Any, hint: Any) -> bool:
     origin = get_origin(hint)
     if origin is Union:
         return any(_matches(value, arg) for arg in get_args(hint))
+    if origin is list:
+        (item_hint,) = get_args(hint)
+        return isinstance(value, list) and all(_matches(item, item_hint) for item in value)
     if origin is dict:
         key_hint, value_hint = get_args(hint)
         return isinstance(value, dict) and all(

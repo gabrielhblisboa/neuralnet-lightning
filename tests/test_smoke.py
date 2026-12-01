@@ -11,6 +11,7 @@ import yaml
 
 from neuralnet_lightning.__main__ import main
 from neuralnet_lightning.binary.report import LONG_COLUMNS
+from neuralnet_lightning.binary.summary import COST_COLUMNS
 
 
 @pytest.fixture
@@ -48,8 +49,9 @@ def test_train_evaluate_report(config_path, tmp_path):
 
     assert main(["evaluate", "--config", config_path]) == 0
     long_df = pd.read_csv(run / "metrics" / "folds_long.csv")
-    assert list(long_df.columns) == LONG_COLUMNS
+    assert list(long_df.columns) == LONG_COLUMNS + ["val_sp"] + list(COST_COLUMNS)
     assert len(long_df) == 2 * 3  # folds x operating points
+    assert (long_df["n_params"] == 50 * 3 + 3 + 3 + 1).all()
     assert long_df["auc_roc"].min() > 0.9  # the synthetic classes are well separated
 
     scores = pl.read_parquet(run / "scores" / "fold_1.parquet")

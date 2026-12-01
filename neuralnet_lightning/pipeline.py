@@ -11,7 +11,8 @@ from neuralnet_lightning.binning import Region
 from neuralnet_lightning.config import ExperimentConfig
 from neuralnet_lightning.data.loader import load_dataframe
 from neuralnet_lightning.data.schema import ET, ETA, LABEL, ROW_ID
-from neuralnet_lightning.evaluation import best_inits, load_scores, score_folds
+from neuralnet_lightning.evaluation import (best_inits, load_scores, score_folds, select_best_model,
+                                            validation_masks)
 from neuralnet_lightning.models.registry import get_model
 from neuralnet_lightning.paths import RunPaths
 from neuralnet_lightning.preprocess.base import BasePreprocessor
@@ -98,6 +99,13 @@ class Pipeline:
             del df
             scores = score_folds(self.model_cls, X, y, infos, self.paths, extra)
 
+        masks = None
+        if self.config.evaluation.out_of_sample:
+            logger.info("🎯 Figures of merit over each fold's validation rows only (out of sample).")
+            masks = validation_masks(infos, self.paths, len(y))
+
+        best = select_best_model(self.paths, infos, self.model_cls.monitor_mode)
         self.model_cls.summarize(self.config.name, self.region, y, scores, infos,
-                                 self.config.evaluation.operating_points, self.paths, make_plots)
+                                 self.config.evaluation.operating_points, self.paths, make_plots, masks,
+                                 best["fold"] if best else None)
         logger.info(f"✅ Evaluation complete. Results under: {self.paths.root}")

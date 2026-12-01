@@ -30,6 +30,11 @@ class RunPaths:
         return cls(os.path.join(results_root, name, region.label if region else FULL_PHASE_SPACE))
 
     @property
+    def best_model_plots(self) -> str:
+        """Figures of the best (fold, init)."""
+        return os.path.join(self.root, "plots", "best_model")
+
+    @property
     def artifacts(self) -> str:
         return os.path.join(self.root, "artifacts")
 
